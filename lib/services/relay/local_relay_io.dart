@@ -1088,6 +1088,21 @@ class LocalRelay {
       return;
     }
 
+    // ★ 上游非 2xx 必须留痕。
+    //
+    //   音悦台这类源的防盗链失败时，CDN 回 403，中继原样透传给播放器 ——
+    //   播放器只能报 `invalid or unsupported media`，日志里之前**一行都没有**。
+    //
+    //   实测 2026-11-21 00:14：音悦台源播放失败，`/play` 零日志，
+    //   因为 `provider` 为空 → 不夹 Range → `changed` 为 false → 不打日志。
+    if (upstream.statusCode >= 400) {
+      AppLog.w(
+        'relay',
+        '/play 上游 ${upstream.statusCode} ${redactUrl(target)} '
+            '| content-type=${_responseContentType(upstream)} '
+            'len=${upstream.contentLength}',
+      );
+    }
     res.statusCode = upstream.statusCode;
     _copyHeader(upstream, res, HttpHeaders.contentTypeHeader);
     _copyHeader(upstream, res, HttpHeaders.contentLengthHeader);
@@ -1298,7 +1313,7 @@ class LocalRelay {
     if (!p.isAbsolute(raw)) return _text(res, 400, '路径必须是绝对路径');
     final filePath = p.normalize(raw);
     final file = File(filePath);
-    if (!file.existsSync()) return _text(res, 404, '文件不存在');
+    if (!file.existsSync()) return _text(res, 404, 'file not found');
     await _serveFile(request, file.parent.path, p.basename(filePath));
   }
 
@@ -1339,7 +1354,32 @@ class LocalRelay {
       return _text(res, 403, '路径越界');
     }
     final file = File(filePath);
-    if (!file.existsSync()) return _text(res, 404, '文件不存在');
+    if (!file.existsSync()) {
+      // ★ 缺文件时绝不能回中文正文。
+      //
+      //   订阅把 Cookie 写成中继地址是常见写法，例如
+      //   `csp_FourKHDR` 的 ext：`cookie: http://127.0.0.1:9978/file/TV/4khdr.txt`。
+      //   蜘蛛**不校验状态码**，直接把响应体当 Cookie 拼进请求头：
+      //
+      //     实测 2026-11-21 11:05
+      //     GET /file/TV/4khdr.txt → 404 "文件不存在"
+      //     error=java.lang.IllegalArgumentException:
+      //       Unexpected char 0x6587 at 0 in Cookie value: 文件不存在
+      //
+      //   0x6587 就是「文」。整条源因此加载失败。
+      //
+      //   `.txt` 一律回 200 + 空正文 —— 这才是「没有登录态」的正确表示，
+      //   蜘蛛拿到空 Cookie 会走自己的「未登录」分支，行为可控。
+      //   其余路径保持 404，但正文换成 ASCII。
+      if (decoded.toLowerCase().endsWith('.txt')) {
+        res.statusCode = 200;
+        res.headers.set('content-type', 'text/plain; charset=utf-8');
+        res.headers.contentLength = 0;
+        await res.close();
+        return;
+      }
+      return _text(res, 404, 'file not found');
+    }
     final length = file.lengthSync();
     final range = request.headers.value(HttpHeaders.rangeHeader);
     if (range != null && range.startsWith('bytes=')) {

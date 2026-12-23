@@ -593,7 +593,11 @@ Future<String?> _validateUcMediaUrl(
         ? int.tryParse(totalMatch.group(1)!) ?? 0
         : length;
     if (expectedSize > 0 && reportedSize > 0 && reportedSize != expectedSize) {
-      return 'CDN 文件大小 $reportedSize 与目标 $expectedSize 不一致';
+      // 实测 2026-11-21 11:21：UC 给的是 14.6MB 的占位预览文件，目标是 3.36GB。
+      // 光写两个字节数用户看不出问题，补上人类可读值。
+      return 'CDN 返回的不是目标文件'
+          '（${_humanSize(reportedSize)} ≠ ${_humanSize(expectedSize)}，'
+          '可能是占位预览，需 UC TV 授权）';
     }
     return null;
   } catch (e) {
@@ -744,6 +748,22 @@ int? _intOrNull(Object? value) {
 
 String _clip(String text, int max) =>
     text.length <= max ? text : text.substring(0, max);
+
+/// 把字节数写成人能读的大小（14.6 MB / 3.36 GB）。
+String _humanSize(int bytes) {
+  if (bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  var value = bytes.toDouble();
+  var unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  final text = unit == 0
+      ? value.toStringAsFixed(0)
+      : value.toStringAsFixed(value >= 100 ? 0 : (value >= 10 ? 1 : 2));
+  return '$text ${units[unit]}';
+}
 
 String _briefError(Object error) {
   final text = error.toString().replaceAll('\n', ' ');

@@ -125,13 +125,18 @@ class AppHttp {
     Duration timeout = const Duration(seconds: 15),
     bool useDoh = false,
   }) async {
-    final normalized = _proxyRouted(normalizeHostUrl(url), headers: headers);
-    final uri = Uri.tryParse(normalized);
+    // ★ `url` 与 `requestUrl` 必须分开：代理改写只改变「从哪取」，
+    //   不改变「内容属于哪个位置」。返回给调用方的必须仍是原始地址 ——
+    //   它被用来解析订阅里的相对路径（`./lib/xxx.js`）。若返回改写后的
+    //   中继地址，相对路径会被解析成 `http://127.0.0.1:9978/lib/xxx.js` → 404。
+    final target = normalizeHostUrl(url);
+    final requestUrl = _proxyRouted(target, headers: headers);
+    final uri = Uri.tryParse(requestUrl);
     if (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https')) {
       throw AppHttpException('无效的地址：$url');
     }
     final client = useDoh ? (_dohClient ??= createDohClient()) : _client;
-    observer?.call('GET', normalized);
+    observer?.call('GET', requestUrl);
     try {
       final res = await client
           .get(
@@ -143,7 +148,7 @@ class AppHttp {
       final setCookie = res.headers['set-cookie'];
       if (setCookie != null) _captureCookies(uri, setCookie);
       if (res.statusCode >= 400) {
-        AppLog.w('http', 'GET ${redactUrl(normalized)} HTTP ${res.statusCode}');
+        AppLog.w('http', 'GET ${redactUrl(requestUrl)} HTTP ${res.statusCode}');
         throw AppHttpException(
           _describeStatus(res.statusCode, uri),
           statusCode: res.statusCode,
@@ -151,7 +156,7 @@ class AppHttp {
       }
       final body = _decodeBody(res.bodyBytes, res.headers['content-type']);
       return HttpResponseText(
-        normalized,
+        target,
         body,
         res.statusCode,
         res.headers['content-type'] ?? '',
@@ -161,7 +166,7 @@ class AppHttp {
     } catch (e) {
       // 异常文本里可能带完整 URL（含 ?api_key=…），落盘前先给 query 值打码。
       final detail = redactQueryValues(e.toString());
-      AppLog.w('http', 'GET ${redactUrl(normalized)} 失败', detail);
+      AppLog.w('http', 'GET ${redactUrl(requestUrl)} 失败', detail);
       throw AppHttpException(describeAppError(e).message);
     }
   }
@@ -229,8 +234,13 @@ class AppHttp {
     bool useDoh = false,
     bool skipBinaryMedia = false,
   }) async {
-    final normalized = _proxyRouted(normalizeHostUrl(url), headers: headers);
-    final uri = Uri.tryParse(normalized);
+    // ★ `url` 与 `requestUrl` 必须分开：代理改写只改变「从哪取」，
+    //   不改变「内容属于哪个位置」。返回给调用方的必须仍是原始地址 ——
+    //   它被用来解析订阅里的相对路径（`./lib/xxx.js`）。若返回改写后的
+    //   中继地址，相对路径会被解析成 `http://127.0.0.1:9978/lib/xxx.js` → 404。
+    final target = normalizeHostUrl(url);
+    final requestUrl = _proxyRouted(target, headers: headers);
+    final uri = Uri.tryParse(requestUrl);
     if (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https')) {
       return null;
     }
@@ -244,7 +254,7 @@ class AppHttp {
         })
         ..followRedirects = true;
       final client = useDoh ? (_dohClient ??= createDohClient()) : _client;
-      observer?.call('GET', normalized);
+      observer?.call('GET', requestUrl);
       final res = await client.send(request).timeout(timeout);
       final setCookie = res.headers['set-cookie'];
       if (setCookie != null) _captureCookies(uri, setCookie);
@@ -261,7 +271,7 @@ class AppHttp {
                   res.contentLength! > 2 * 1024 * 1024))) {
         await res.stream.listen((_) {}).cancel();
         return HttpResponseText(
-          normalized,
+          target,
           '',
           res.statusCode,
           res.headers['content-type'] ?? '',
@@ -296,13 +306,13 @@ class AppHttp {
         res.headers['content-type'],
       );
       return HttpResponseText(
-        normalized,
+        target,
         body,
         res.statusCode,
         res.headers['content-type'] ?? '',
       );
     } catch (e) {
-      AppLog.w('http', '探测 ${redactUrl(normalized)} 失败', e);
+      AppLog.w('http', '探测 ${redactUrl(requestUrl)} 失败', e);
       return null;
     } finally {
       await sub?.cancel();
@@ -316,13 +326,18 @@ class AppHttp {
     Map<String, String>? headers,
     Duration timeout = const Duration(seconds: 10),
   }) async {
-    final normalized = _proxyRouted(normalizeHostUrl(url), headers: headers);
-    final uri = Uri.tryParse(normalized);
+    // ★ `url` 与 `requestUrl` 必须分开：代理改写只改变「从哪取」，
+    //   不改变「内容属于哪个位置」。返回给调用方的必须仍是原始地址 ——
+    //   它被用来解析订阅里的相对路径（`./lib/xxx.js`）。若返回改写后的
+    //   中继地址，相对路径会被解析成 `http://127.0.0.1:9978/lib/xxx.js` → 404。
+    final target = normalizeHostUrl(url);
+    final requestUrl = _proxyRouted(target, headers: headers);
+    final uri = Uri.tryParse(requestUrl);
     if (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https')) {
       throw AppHttpException('无效的地址：$url');
     }
     try {
-      observer?.call('POST', normalized);
+      observer?.call('POST', requestUrl);
       final res = await _client
           .post(
             uri,
@@ -339,7 +354,7 @@ class AppHttp {
       if (res.statusCode >= 400) {
         AppLog.w(
           'http',
-          'POST ${redactUrl(normalized)} HTTP ${res.statusCode}',
+          'POST ${redactUrl(requestUrl)} HTTP ${res.statusCode}',
         );
         throw AppHttpException(
           '站点返回 HTTP ${res.statusCode}',
@@ -348,7 +363,7 @@ class AppHttp {
       }
       final text = _decodeBody(res.bodyBytes, res.headers['content-type']);
       return HttpResponseText(
-        normalized,
+        target,
         text,
         res.statusCode,
         res.headers['content-type'] ?? '',
@@ -357,7 +372,7 @@ class AppHttp {
       rethrow;
     } catch (e) {
       final detail = redactQueryValues(e.toString());
-      AppLog.w('http', 'POST ${redactUrl(normalized)} 失败', detail);
+      AppLog.w('http', 'POST ${redactUrl(requestUrl)} 失败', detail);
       throw AppHttpException(describeAppError(e).message);
     }
   }
@@ -369,13 +384,18 @@ class AppHttp {
     Map<String, String>? headers,
     Duration timeout = const Duration(seconds: 10),
   }) async {
-    final normalized = _proxyRouted(normalizeHostUrl(url), headers: headers);
-    final uri = Uri.tryParse(normalized);
+    // ★ `url` 与 `requestUrl` 必须分开：代理改写只改变「从哪取」，
+    //   不改变「内容属于哪个位置」。返回给调用方的必须仍是原始地址 ——
+    //   它被用来解析订阅里的相对路径（`./lib/xxx.js`）。若返回改写后的
+    //   中继地址，相对路径会被解析成 `http://127.0.0.1:9978/lib/xxx.js` → 404。
+    final target = normalizeHostUrl(url);
+    final requestUrl = _proxyRouted(target, headers: headers);
+    final uri = Uri.tryParse(requestUrl);
     if (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https')) {
       throw AppHttpException('无效的地址：$url');
     }
     try {
-      observer?.call('POST', normalized);
+      observer?.call('POST', requestUrl);
       final res = await _client
           .post(
             uri,
@@ -392,7 +412,7 @@ class AppHttp {
       if (res.statusCode >= 400) {
         AppLog.w(
           'http',
-          'POST ${redactUrl(normalized)} HTTP ${res.statusCode}',
+          'POST ${redactUrl(requestUrl)} HTTP ${res.statusCode}',
         );
         throw AppHttpException(
           '站点返回 HTTP ${res.statusCode}',
@@ -401,7 +421,7 @@ class AppHttp {
       }
       final text = _decodeBody(res.bodyBytes, res.headers['content-type']);
       return HttpResponseText(
-        normalized,
+        target,
         text,
         res.statusCode,
         res.headers['content-type'] ?? '',
@@ -410,7 +430,7 @@ class AppHttp {
       rethrow;
     } catch (e) {
       final detail = redactQueryValues(e.toString());
-      AppLog.w('http', 'POST ${redactUrl(normalized)} 失败', detail);
+      AppLog.w('http', 'POST ${redactUrl(requestUrl)} 失败', detail);
       throw AppHttpException(describeAppError(e).message);
     }
   }

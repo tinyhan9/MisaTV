@@ -471,12 +471,32 @@ const String spiderJsBootstrap = r'''
     var module = { exports: {} };
     var fn;
     try {
-      fn = new Function('module', 'exports', 'require', '__filename', code + '\n//# sourceURL=' + key);
+      // ★ 多传一个 `__cjsRequire`。
+      //
+      //   脚本里自己写 `function require(url){ eval(request(url)); }` 时
+      //   （`drpy.min.js` 就是这样），函数声明会**遮蔽形参** `require`，
+      //   于是转换器写在模块顶部的导入语句命中脚本版本 →
+      //   调用 `request()` → 读 `MOBILE_UA`（声明在文件中部）→
+      //   变量还没初始化：
+      //
+      //     Bad state: JS 蜘蛛加载失败：MOBILE_UA is not initialized
+      //         at request (<input>) at require (<input>)
+      //
+      //   转换器现在生成 `__cjsRequire(...)`，这个形参不会被脚本覆盖。
+      fn = new Function(
+        'module',
+        'exports',
+        'require',
+        '__cjsRequire',
+        '__filename',
+        code + '\n//# sourceURL=' + key,
+      );
     } catch (e) {
       __MODULES[key] = {};
       throw e;
     }
-    fn(module, module.exports, function (spec) { return __requireFrom(spec, key); }, key);
+    var __req = function (spec) { return __requireFrom(spec, key); };
+    fn(module, module.exports, __req, __req, key);
     __MODULES[key] = module.exports;
     return module.exports;
   }

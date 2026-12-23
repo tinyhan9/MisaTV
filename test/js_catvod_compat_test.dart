@@ -1373,12 +1373,14 @@ export default {
             'export { A, C };\n',
         'test.js',
       );
-      expect(cjs, contains('const BUILTIN = require("catvod");'));
-      expect(cjs, contains('require("./x.js")'));
+      // 转换器生成 __cjsRequire：脚本自身的 `function require` 会遮蔽
+      // 包装器形参，用独立名字才能保证模块导入走的是宿主解析。
+      expect(cjs, contains('const BUILTIN = __cjsRequire("catvod");'));
+      expect(cjs, contains('__cjsRequire("./x.js")'));
       expect(cjs, contains('const A = _m0["A"];'));
       expect(cjs, contains('const C = _m0["B"];'));
-      expect(cjs, contains('require("./y.js")'));
-      expect(cjs, contains('require("./z.js");'));
+      expect(cjs, contains('__cjsRequire("./y.js")'));
+      expect(cjs, contains('__cjsRequire("./z.js");'));
       expect(cjs, contains('module.exports.default = dual(logic);'));
       expect(cjs, contains('module.exports["foo"] = foo;'));
       expect(cjs, contains('module.exports["bar"] = bar;'));

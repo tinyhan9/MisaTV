@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 
 import '../../app.dart';
 import '../parse_play.dart';
+import '../../core/logging/app_log.dart';
+import '../../core/logging/log_redact.dart';
 import '../../core/platform/window_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../models/site_config.dart';
@@ -13,6 +15,8 @@ import '../../models/vod.dart';
 import '../../services/discover/discover_models.dart';
 import '../../services/drive/drive_line_hint.dart';
 import '../../services/jar_spider/hyms_native.dart';
+import '../../services/jar_spider/serve_preference.dart';
+import '../../services/player/auto_line_switch.dart';
 import '../../services/player/episode_target.dart';
 import '../../services/torrent/torrent_play.dart';
 import '../../state/app_state.dart';
@@ -578,6 +582,7 @@ class _DetailPageState extends State<DetailPage> {
         app: app,
         site: site,
         config: config,
+        detail: detail,
         flag: flag,
         episode: episodes[index],
         allowLogin: allowLogin,
@@ -695,6 +700,7 @@ class _DetailPageState extends State<DetailPage> {
     required AppState app,
     required SourceBean site,
     required SiteConfig config,
+    required VodDetail detail,
     required String flag,
     required Episode episode,
     required bool allowLogin,
@@ -702,6 +708,55 @@ class _DetailPageState extends State<DetailPage> {
   }) async {
     var canLogin = allowLogin;
     PlayResult play = const PlayResult(url: '');
+    // ★ 选线路：jar 按 `flag` 决定取链路径，`UC原画` 走「转存到本人网盘」
+    //   （20 × 500ms 轮询窗口），3.4GB 转不完；同源的 `UC原画(无限)` 走壳内
+    //   `/chunk`，6 秒出链。所以点 `UC原画` 时提前换到兄弟线路。
+    //
+    //   实测 2026-11-21 13:33（玩偶 LOST10）：
+    //
+    //     [3.4GB]01.mp4  flag=UC原画        → 转存超时 18035ms，失败
+    //     [1.6GB]02.mp4  flag=UC原画        → 8592ms 云播，能播
+    //     [3.4GB]01.mp4  flag=UC原画(无限)  → 6359ms /chunk，能播
+    var effectiveFlag = flag;
+    // ① 上次踩过坑：这条线路已经记了「改用 XX」，直接用。
+    final remembered = ServePreference.preferredFlagFor(site.key, flag);
+    if (remembered != null && detail.flags.contains(remembered)) {
+      final idx = _indexOfEpisodeInFlag(detail, remembered, episode.name);
+      if (idx >= 0) {
+        effectiveFlag = remembered;
+        AppLog.i('play', '该线路已知会转存超时，直接用兄弟线路 $flag → $remembered');
+      }
+    }
+    // ② 还没踩过坑，但从集名能看出文件大到必然转存超时 → 也不等。
+    //   大小写在集名里（`[3.4GB]`），jar 的转存窗口是 20 × 500ms，
+    //   2GB 以上转不完；1.6GB 能转完，所以阈值取 2GB。
+    if (effectiveFlag == flag) {
+      final size = _episodeSizeBytes(episode.name);
+      if (size >= _transcodeSizeLimit) {
+        final sibling = _siblingServeFlag(detail, flag, episode.name);
+        if (sibling != null) {
+          final idx = _indexOfEpisodeInFlag(detail, sibling, episode.name);
+          if (idx >= 0) {
+            effectiveFlag = sibling;
+            AppLog.i(
+              'play',
+              '集名 ${episode.name} 约 ${_humanSize(size)}（≥2GB），'
+                  'jar 转存必然超时，直接走兄弟线路 $flag → $sibling',
+            );
+          }
+        }
+      }
+    }
+    // 用哪条线路的 rawUrl：换线路时取兄弟线路里对应的那一集。
+    final effectiveRawUrl = effectiveFlag == flag
+        ? episode.url
+        : detail
+              .episodeList(effectiveFlag)[_indexOfEpisodeInFlag(
+                detail,
+                effectiveFlag,
+                episode.name,
+              )]
+              .url;
     for (var attempt = 0; attempt < 2; attempt++) {
       HymsNative.captchaHandler = (url) {
         if (!mounted) return Future.value(null);
@@ -711,8 +766,8 @@ class _DetailPageState extends State<DetailPage> {
         play = await app.sourceService.resolvePlay(
           site: site,
           config: config,
-          flag: flag,
-          rawUrl: episode.url,
+          flag: effectiveFlag,
+          rawUrl: effectiveRawUrl,
           jarReady: app.jarReady,
         );
       } finally {
@@ -731,6 +786,44 @@ class _DetailPageState extends State<DetailPage> {
       }
       play = await app.unwrapPlayPage(play);
       if (isCancelled() || !mounted) return play;
+      // ★ jar 报「转存任务超时」时要换**线路**，不是换 host。
+      //
+      //   实测 2026-11-21 13:33：`replayViaServe` 只换 serve host、不换 flag，
+      //   jar 仍按 `UC原画` 走转存，白等 27 秒还是失败（比不做还慢 10 秒）。
+      if (!play.playable &&
+          site.isJarSpider &&
+          effectiveFlag == flag &&
+          _isTranscodeTimeout(play.message)) {
+        final sibling = _siblingServeFlag(detail, flag, episode.name);
+        if (sibling != null && !isCancelled() && mounted) {
+          AppLog.w(
+            'play',
+            'jar 转存超时，换兄弟线路 $flag → $sibling msg=${play.message}',
+          );
+          if (mounted) _toast('该线路转存超时，正在切换到「$sibling」');
+          ServePreference.noteTranscodeTimeout(site.key, flag);
+          ServePreference.preferFlag(site.key, flag, sibling);
+          final sibIndex = _indexOfEpisodeInFlag(detail, sibling, episode.name);
+          if (sibIndex >= 0) {
+            final sibEpisodes = detail.episodeList(sibling);
+            final sib = await app.sourceService.resolvePlay(
+              site: site,
+              config: config,
+              flag: sibling,
+              rawUrl: sibEpisodes[sibIndex].url,
+              jarReady: app.jarReady,
+            );
+            if (!isCancelled() && sib.playable) {
+              AppLog.i('play', '兄弟线路 $sibling 取链成功 ${redactUrl(sib.url)}');
+              return sib;
+            }
+            ServePreference.clear(site.key, flag);
+            AppLog.w('play', '兄弟线路 $sibling 也失败（${sib.message}），保持原提示');
+          }
+        } else if (!isCancelled()) {
+          AppLog.w('play', '转存超时但没有可用的兄弟线路，保持原失败提示');
+        }
+      }
       if (play.playable || !canLogin) return play;
 
       final hint = driveHintFromMessage(play.message);
@@ -741,6 +834,8 @@ class _DetailPageState extends State<DetailPage> {
           app.hasDriveAccount(hint.provider) &&
           (!hint.needsToken || token.isNotEmpty);
       if (ready) return play;
+      // 前面的兄弟线路分支里可能有 await，这里再确认一次才用 context。
+      if (!mounted || isCancelled()) return play;
       final ok = await promptDriveLogin(context, hint, message: play.message);
       if (isCancelled() || !mounted) return play;
       if (!ok) return play;
@@ -750,6 +845,97 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   /// 从取链结果里找磁力地址（url / externalLink / 错误说明里都可能出现）。
+  /// jar 的「转存任务超时」类失败。
+  ///
+  /// 实测文案（玩偶 + UC原画 + 3.4GB）：`[uc](task) UC转存任务超时，未获得文件 ID`。
+  static bool _isTranscodeTimeout(String message) {
+    if (message.isEmpty) return false;
+    return message.contains('转存任务超时') ||
+        message.contains('转存超时') ||
+        message.contains('未获得文件 ID');
+  }
+
+  /// 超过这个大小就不指望 jar 的转存窗口能完成（实测 1.6GB 成、3.4GB 败）。
+  static const int _transcodeSizeLimit = 2 * 1024 * 1024 * 1024;
+
+  /// 找同源的兄弟线路：`UC原画` ↔ `UC原画(无限)`（去掉括号后缀后同名）。
+  static String? _siblingServeFlag(
+    VodDetail detail,
+    String current,
+    String episodeName,
+  ) {
+    final base = _stripFlagSuffix(current);
+    if (base.isEmpty) return null;
+    String? fallback;
+    for (final candidate in detail.flags) {
+      if (candidate == current) continue;
+      if (_stripFlagSuffix(candidate) != base) continue;
+      if (_indexOfEpisodeInFlag(detail, candidate, episodeName) >= 0) {
+        return candidate;
+      }
+      fallback ??= candidate;
+    }
+    return fallback;
+  }
+
+  /// 去掉线路名的括号后缀：`UC原画(无限)` → `UC原画`。全角括号也认。
+  static String _stripFlagSuffix(String flag) {
+    final text = flag.trim();
+    if (text.isEmpty) return '';
+    final half = text.indexOf('(');
+    final full = text.indexOf('（');
+    var cut = text.length;
+    if (half >= 0) cut = half;
+    if (full >= 0 && full < cut) cut = full;
+    return text.substring(0, cut).trim();
+  }
+
+  /// 目标集在另一条线路里的下标：按集名归一后精确匹配，找不到返回 -1。
+  static int _indexOfEpisodeInFlag(
+    VodDetail detail,
+    String flag,
+    String episodeName,
+  ) {
+    final episodes = detail.episodeList(flag);
+    if (episodes.isEmpty) return -1;
+    final target = episodeSignature(episodeName);
+    if (target.isEmpty) return -1;
+    for (var i = 0; i < episodes.length; i++) {
+      if (episodeSignature(episodes[i].name) == target) return i;
+    }
+    return -1;
+  }
+
+  /// 从集名里解析文件大小：`[3.4GB]01.mp4` → 3650722201 字节。
+  /// 解析不出来返回 0（按「不知道」处理，行为不变）。
+  static int _episodeSizeBytes(String episodeName) {
+    if (episodeName.isEmpty) return 0;
+    final m = RegExp(
+      r'(\d+(?:\.\d+)?)\s*([GMK])\s*B',
+      caseSensitive: false,
+    ).firstMatch(episodeName);
+    if (m == null) return 0;
+    final value = double.tryParse(m.group(1)!);
+    if (value == null || value <= 0) return 0;
+    final mul = switch (m.group(2)!.toUpperCase()) {
+      'G' => 1024 * 1024 * 1024,
+      'M' => 1024 * 1024,
+      _ => 1024,
+    };
+    return (value * mul).round();
+  }
+
+  /// 字节数 → 人能读的大小（3.4 GB / 800 MB）。
+  static String _humanSize(int bytes) {
+    if (bytes >= 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
+    }
+    if (bytes >= 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(0)} MB';
+    }
+    return '$bytes B';
+  }
+
   String _magnetLinkOf(PlayResult? play) {
     if (play == null) return '';
     for (final candidate in [play.url, play.externalLink]) {

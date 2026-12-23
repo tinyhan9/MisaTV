@@ -125,7 +125,19 @@ final _rules = <_HintRule>[
   _HintRule('magnet', '磁力链接', ['磁力', RegExp('magnet', caseSensitive: false)]),
 ];
 
-final _ucTokenPattern = RegExp(r'token|高会|电视端|TV\s*授权', caseSensitive: false);
+final _ucTokenPattern = RegExp(
+  // ★ `tvPlay` / `TV 播放` 也要认。
+  //
+  //   实测 2026-11-21 11:22：UC 原画的失败文案是
+  //
+  //     [uc](tvPlay) UC TV播放地址获取失败：UC接口返回异常
+  //
+  //   只认 `token`（对应 `tvToken` 那条文案），认不出 `tvPlay`，于是应用
+  //   以为「不需要额外授权」，直接报「播放失败」—— 用户完全不知道
+  //   要去「设置 → 网盘登录与授权 → UC → UC TV 授权」扫码。
+  r'token|高会|电视端|TV\s*授权|tvPlay|TV\s*播放',
+  caseSensitive: false,
+);
 
 DriveLineHint? _matchRule(String text) {
   final value = text.trim();

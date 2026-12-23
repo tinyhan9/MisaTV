@@ -203,7 +203,7 @@ String transformToCjs(String source, String moduleName) {
       final names = m.group(1)!;
       final spec = m.group(2)!;
       final tmp = '_m${seq++}';
-      final lines = ['const $tmp = require(${_jsonStr(spec)});'];
+      final lines = ['const $tmp = __cjsRequire(${_jsonStr(spec)});'];
       for (final it in _splitSpecifiers(names)) {
         lines.add(
           'module.exports[${_jsonStr(it.name)}] = $tmp[${_jsonStr(it.prop)}];',
@@ -224,7 +224,7 @@ String transformToCjs(String source, String moduleName) {
       final spec = m.group(3)!;
       final tmp = '_m${seq++}';
       final lines = [
-        'const $tmp = require(${_jsonStr(spec)});',
+        'const $tmp = __cjsRequire(${_jsonStr(spec)});',
         'const $def = $tmp != null && $tmp.default !== undefined ? $tmp.default : $tmp;',
       ];
       for (final it in _splitSpecifiers(names)) {
@@ -234,13 +234,13 @@ String transformToCjs(String source, String moduleName) {
     });
     code = code.replaceAllMapped(
       _reImportNs,
-      (m) => 'const ${m.group(1)} = require(${_jsonStr(m.group(2)!)});',
+      (m) => 'const ${m.group(1)} = __cjsRequire(${_jsonStr(m.group(2)!)});',
     );
     code = code.replaceAllMapped(_reImportNamed, (m) {
       final names = m.group(1)!;
       final spec = m.group(2)!;
       final tmp = '_m${seq++}';
-      final lines = ['const $tmp = require(${_jsonStr(spec)});'];
+      final lines = ['const $tmp = __cjsRequire(${_jsonStr(spec)});'];
       for (final it in _splitSpecifiers(names)) {
         lines.add('const ${it.name} = $tmp[${_jsonStr(it.prop)}];');
       }
@@ -250,12 +250,12 @@ String transformToCjs(String source, String moduleName) {
       final def = m.group(1)!;
       final spec = m.group(2)!;
       final tmp = '_m${seq++}';
-      return 'const $tmp = require(${_jsonStr(spec)});\n'
+      return 'const $tmp = __cjsRequire(${_jsonStr(spec)});\n'
           'const $def = $tmp != null && $tmp.default !== undefined ? $tmp.default : $tmp;';
     });
     code = code.replaceAllMapped(
       _reImportSideEffect,
-      (m) => 'require(${_jsonStr(m.group(1)!)});',
+      (m) => '__cjsRequire(${_jsonStr(m.group(1)!)});',
     );
 
     // 4) export class Name / export default class Name（ADR 003 §5.3）。

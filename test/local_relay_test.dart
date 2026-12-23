@@ -693,10 +693,24 @@ void main() {
     final http = AppHttp();
     addTearDown(http.close);
 
-    // 命中：地址被改写成中继的 /proxy?do=proxy，正文由中继取回。
+    // 命中：**实际请求**被改写成中继的 /proxy?do=proxy，正文由中继取回。
+    //
+    // ★ 但 `routed.url` 必须是**原始地址**，不能是改写后的中继地址。
+    //   调用方（AppState._loadImportUrl）拿它当 baseUrl 解析订阅里的相对路径；
+    //   一旦返回中继地址，`./lib/drpy2.min.js` 会被解析成
+    //   `http://127.0.0.1:<relay>/lib/drpy2.min.js` → 404。
+    //   实测 2026-11-20 19:17，gao 的 0825.json 因 rules 含
+    //   `raw.githubusercontent.com` 而所有 js 蜘蛛全部 404。
+    final seen = <String>[];
+    AppHttp.observer = (method, url) => seen.add(url);
+    addTearDown(() => AppHttp.observer = null);
+
     final routed = await http.getText('http://127.0.0.1:$port/live.txt');
-    expect(routed.url, contains('/proxy?do=proxy&url='));
     expect(routed.body, contains('CCTV1'));
+    // 实际发出去的请求走了中继
+    expect(seen.last, contains('/proxy?do=proxy&url='));
+    // 但返回给调用方的仍是原始地址
+    expect(routed.url, 'http://127.0.0.1:$port/live.txt');
 
     // 未命中：仍然直连，地址不变。
     final direct = await http.getText('http://127.0.0.1:$port/ua-only');

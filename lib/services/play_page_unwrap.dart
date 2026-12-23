@@ -135,6 +135,18 @@ class PlayPageUnwrap {
     '115.com', // 115 网盘
     'xunlei.com', // 迅雷
     'ctyunxs.cn', // 天翼云盘取流
+    // ★ UC 云播取流：`video-play-p-zb.cdn.yun.cn/<hex>/<hex>?auth_key=…`
+    //
+    //   这个地址的 path 是一长串 hex 段、**没有扩展名**，会被 needsUnwrap 的
+    //   兜底规则（`return !path.contains('.')`）判成「播放页」，于是每次播放
+    //   都白抓两次：
+    //
+    //     实测 2026-11-21 11:59:32 / 12:02:00
+    //     GET  .../cdn.yun.cn/<path>              → 403（10 秒超时）
+    //     GET  .../cdn.yun.cn/<path>/index.m3u8   → 403（8 秒）
+    //     resolve site=玩偶 flag=UC原画 17485ms   ← 这 18 秒全花在白抓上
+    'cdn.yun.cn',
+    'yun.cn',
   ];
 
   /// 从页面源码里提取 m3u8 / mp4 直链，优先 `main` / `vid` 这类主清单变量。
